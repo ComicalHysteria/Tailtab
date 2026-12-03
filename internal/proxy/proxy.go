@@ -260,7 +260,14 @@ func hostOnly(hostport string) string {
 // guard enforces destination policy at every dial, including SOCKS5.
 func (s *Server) guard(dial DialFunc) DialFunc {
 	return func(ctx context.Context, network, addr string) (net.Conn, error) {
-		if err := s.allow(hostOnly(addr)); err != nil {
+		host := hostOnly(addr)
+		if s.queryDNS != nil && s.usesTailscaleDNS(host) {
+			if err := allowExitHost(host, nil); err != nil {
+				return nil, err
+			}
+			return s.dialDNS(ctx, dial, network, addr)
+		}
+		if err := s.allow(host); err != nil {
 			return nil, err
 		}
 		return dial(ctx, network, addr)
@@ -290,18 +297,21 @@ func dialTailnet(ts *tsnet.Server, allow func(string) error) DialFunc {
 // Server is the loopback proxy. Both protocols share one port: SOCKS5 and HTTP
 // are told apart from the first byte of each connection.
 type Server struct {
-	dial  DialFunc
-	ln    net.Listener
-	http  *http.Server
-	token string
+	dial     DialFunc
+	ln       net.Listener
+	http     *http.Server
+	token    string
+	queryDNS queryDNSFunc
 
 	mu sync.Mutex
 	// Routing state is written by the message loop and read by serving goroutines.
 	suffix    string
 	badSuffix string
 	// Widen only for a selected, online exit node; all other states fail closed.
-	exitActive bool
-	routes     []netip.Prefix
+	exitActive      bool
+	routes          []netip.Prefix
+	dnsDomains      []string
+	overrideExitDNS bool
 }
 
 // SetSubnetRoutes replaces the routed subnets the guard allows.
@@ -389,7 +399,11 @@ func (s *Server) MagicDNSSuffix() string {
 // browser at a stable port once; connections simply fail until the node is
 // running.
 func Start(ts *tsnet.Server, token string) (*Server, error) {
-	s := &Server{token: token}
+	lc, err := ts.LocalClient()
+	if err != nil {
+		return nil, fmt.Errorf("getting split DNS configuration client: %w", err)
+	}
+	s := &Server{token: token, queryDNS: lc.QueryDNS}
 	if err := s.serve(dialTailnet(ts, s.allow)); err != nil {
 		return nil, err
 	}

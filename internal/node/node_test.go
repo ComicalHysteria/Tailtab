@@ -19,6 +19,36 @@ import (
 	"tailscale.com/types/views"
 )
 
+func TestAcceptDNSPreferenceIsPersistedAndRestored(t *testing.T) {
+	n := New(nil)
+	n.dir = t.TempDir()
+	n.hostname = "browser-test"
+	n.st.AcceptDNS = true
+	n.st.DNSDomains = []string{"private.example.test"}
+	n.editPrefs = func(_ context.Context, p *ipn.MaskedPrefs) (*ipn.Prefs, error) {
+		if !p.CorpDNSSet {
+			t.Fatal("edit did not select the Tailscale DNS preference")
+		}
+		return &p.Prefs, nil
+	}
+	if err := n.SetAcceptDNS(false); err != nil {
+		t.Fatal(err)
+	}
+	st := n.Status()
+	if st.AcceptDNS || len(st.DNSDomains) != 0 || readStateFile(n.dir, dnsDisabledFile) != "true" {
+		t.Fatalf("disabled setting did not persist or clear DNS routes: %+v", st)
+	}
+	n.editPrefs = func(_ context.Context, p *ipn.MaskedPrefs) (*ipn.Prefs, error) {
+		if !p.CorpDNSSet || p.CorpDNS {
+			t.Fatal("profile initialization did not restore disabled Tailscale DNS")
+		}
+		return &p.Prefs, nil
+	}
+	if err := n.reapplyPrefs(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func newTestNode(t *testing.T) (*Node, *int, *[]Status) {
 	t.Helper()
 	var mu sync.Mutex

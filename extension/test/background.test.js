@@ -1543,6 +1543,43 @@ test("Firefox proxies a routed subnet address", async () => {
   eq(env.resolve("http://10.43.0.1/").type, "direct", "unrouted address");
 });
 
+test("restricted DNS domains from the host drive Firefox and Chromium routing", async () => {
+  const firefox = makeFirefoxEnv();
+  const chromium = makeEnv();
+  const dns = { acceptDNS: true, dnsDomains: ["private.example.test"] };
+  await flush();
+  firefox.status(Object.assign({}, RUNNING, dns));
+  chromium.status(Object.assign({}, RUNNING, dns));
+  await flush();
+  const url = "https://app.private.example.test/";
+  eq(firefox.resolve(url).type, "socks", "Firefox uses the native resolver");
+  let find = vm.runInNewContext(chromium.log.lastPac + "\nFindProxyForURL", {});
+  eq(find(url, "app.private.example.test"), "PROXY 127.0.0.1:64378", "Chromium uses the native resolver");
+  eq(find(url, "notprivate.example.test"), "DIRECT", "DNS suffix matches on a label boundary");
+  firefox.status(Object.assign({}, RUNNING, { acceptDNS: false }));
+  chromium.status(Object.assign({}, RUNNING, { acceptDNS: false }));
+  await flush();
+  find = vm.runInNewContext(chromium.log.lastPac + "\nFindProxyForURL", {});
+  eq(firefox.resolve(url).type, "direct", "Firefox removes the policy when disabled");
+  eq(find(url, "app.private.example.test"), "DIRECT", "Chromium removes the policy when disabled");
+});
+
+test("the DNS checkbox follows and edits the native preference", async () => {
+  const ui = openPopupUI();
+  ui.push({ connected: true, status: RUNNING });
+  eq(ui.els.dnsrow.hidden, true, "older helpers omit the setting");
+  ui.push({ connected: true, status: Object.assign({}, RUNNING, { acceptDNS: true }) });
+  eq(ui.els.dnsrow.hidden, false, "native setting is shown");
+  eq(ui.els.acceptdns.checked, true, "shows the enabled preference");
+  ui.els.acceptdns.checked = false;
+  ui.els.acceptdns.listeners.change({ target: ui.els.acceptdns });
+  eq(ui.sent.at(-1), { cmd: "acceptdns", acceptDNS: false }, "explicit false is preserved");
+  const env = makeEnv();
+  await flush();
+  env.popup(ui.sent.at(-1));
+  eq(env.log.sentFull.at(-1), { cmd: "acceptdns", acceptDNS: false }, "the preference reaches the native host");
+});
+
 test("the popup lists subnet routes when there are any", () => {
   const ui = openPopupUI();
   ui.push({ connected: true, status: { state: "Running", tailnet: "t.ts.net", proxyPort: 1, warnings: [], accounts: [], subnetRoutes: ["192.168.1.0/24", "10.0.0.0/8"] } });

@@ -35,24 +35,25 @@ func (b *nodeBackend) Init(profileID, browser, controlURL string) error {
 	b.h.proxyPort = p.Port()
 	b.h.mu.Unlock()
 	// The bus may report routing state before the proxy is assigned.
-	st := b.node.Status()
-	p.SetMagicDNSSuffix(st.Tailnet)
-	p.SetExitActive(st.ExitNodeActive)
+	b.statusChanged()
 	log.Printf("proxy listening on 127.0.0.1:%d", p.Port())
 	return nil
 }
 
 // statusChanged updates guard state before notifying the extension. Keeping
 // this out of Status avoids mutating routing as a read side effect.
-func (b *nodeBackend) statusChanged(st node.Status) {
+func (b *nodeBackend) statusChanged() {
 	b.h.mu.Lock()
 	p := b.proxy
-	b.h.mu.Unlock()
+	// DNS polling and preference notifications may arrive concurrently.
+	st := b.node.Status()
 	// SetMagicDNSSuffix validates the control-provided suffix; nil is safe here.
 	p.SetMagicDNSSuffix(st.Tailnet)
 	// Widen only for an active exit node; selected but offline fails closed.
 	p.SetExitActive(st.ExitNodeActive)
 	p.SetSubnetRoutes(parseRoutes(st.SubnetRoutes))
+	p.SetDNSRouting(st.DNSDomains, st.OverrideExitDNS)
+	b.h.mu.Unlock()
 	b.h.pushStatus()
 }
 
@@ -100,14 +101,17 @@ func (b *nodeBackend) Status() *nm.Event {
 		ev.Peers = append(ev.Peers, nm.Peer{Name: p.Name, DNSName: p.DNSName, IP: p.IP, Online: p.Online, OS: p.OS})
 	}
 	ev.SubnetRoutes = st.SubnetRoutes
+	ev.AcceptDNS = &st.AcceptDNS
+	ev.DNSDomains = st.DNSDomains
 	ev.ControlURL = st.ControlURL
 	return ev
 }
 
-func (b *nodeBackend) SetWantRunning(up bool) error  { return b.node.SetWantRunning(up) }
-func (b *nodeBackend) SetExitNode(id string) error   { return b.node.SetExitNode(id) }
-func (b *nodeBackend) Logout() error                 { return b.node.Logout() }
-func (b *nodeBackend) SwitchAccount(id string) error { return b.node.SwitchAccount(id) }
+func (b *nodeBackend) SetWantRunning(up bool) error   { return b.node.SetWantRunning(up) }
+func (b *nodeBackend) SetExitNode(id string) error    { return b.node.SetExitNode(id) }
+func (b *nodeBackend) SetAcceptDNS(accept bool) error { return b.node.SetAcceptDNS(accept) }
+func (b *nodeBackend) Logout() error                  { return b.node.Logout() }
+func (b *nodeBackend) SwitchAccount(id string) error  { return b.node.SwitchAccount(id) }
 func (b *nodeBackend) AddAccount(controlURL string) error {
 	return b.node.AddAccount(controlURL)
 }
@@ -125,6 +129,7 @@ type backend interface {
 	Status() *nm.Event
 	SetWantRunning(up bool) error
 	SetExitNode(id string) error
+	SetAcceptDNS(accept bool) error
 	Logout() error
 	SwitchAccount(id string) error
 	AddAccount(controlURL string) error
@@ -161,7 +166,7 @@ func runHost() {
 	}
 	h := &host{codec: nm.NewCodec(os.Stdin, os.Stdout), proxyToken: token}
 	be := &nodeBackend{h: h}
-	be.node = node.New(be.statusChanged)
+	be.node = node.New(func(node.Status) { be.statusChanged() })
 	h.be = be
 
 	err = h.loop()
@@ -213,6 +218,11 @@ func (h *host) handle(req *nm.Request) error {
 	case nm.CmdExitNode:
 		id := req.ID
 		return h.withBackend(func(be backend) error { return be.SetExitNode(id) })
+	case nm.CmdAcceptDNS:
+		if req.AcceptDNS == nil {
+			return errors.New("acceptdns requires an acceptDNS boolean")
+		}
+		return h.withBackend(func(be backend) error { return be.SetAcceptDNS(*req.AcceptDNS) })
 	case nm.CmdLogout:
 		return h.withBackend(backend.Logout)
 	case nm.CmdSwitch:

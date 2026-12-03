@@ -28,6 +28,7 @@ type fakeBackend struct {
 	state           string
 	exitNodes       []string
 	exitErr         error
+	acceptDNS       *bool
 	switched        []string
 	added           int
 	controlURL      string
@@ -59,6 +60,7 @@ func (f *fakeBackend) Status() *nm.Event {
 	defer f.mu.Unlock()
 	ev := nm.StatusEvent()
 	ev.State = f.state
+	ev.AcceptDNS = f.acceptDNS
 	return ev
 }
 
@@ -80,6 +82,13 @@ func (f *fakeBackend) SetExitNode(id string) error {
 		return f.exitErr
 	}
 	f.exitNodes = append(f.exitNodes, id)
+	return nil
+}
+
+func (f *fakeBackend) SetAcceptDNS(accept bool) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.acceptDNS = &accept
 	return nil
 }
 

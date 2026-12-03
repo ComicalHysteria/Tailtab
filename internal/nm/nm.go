@@ -33,7 +33,8 @@ const (
 	CmdDown   Command = "down"
 	CmdLogout Command = "logout"
 	// CmdExitNode selects an exit node by stable ID, or clears it for an empty ID.
-	CmdExitNode Command = "exitnode"
+	CmdExitNode  Command = "exitnode"
+	CmdAcceptDNS Command = "acceptdns"
 	// CmdSwitch activates a login profile by ID.
 	CmdSwitch Command = "switch"
 	// CmdAddAccount starts another login profile.
@@ -54,7 +55,8 @@ type Request struct {
 	ControlURL string `json:"controlURL,omitempty"`
 
 	// ID must match an exit node or account reported by the node.
-	ID string `json:"id,omitempty"`
+	ID        string `json:"id,omitempty"`
+	AcceptDNS *bool  `json:"acceptDNS,omitempty"`
 }
 
 // Account is a Tailscale login profile held by the node.
@@ -112,6 +114,8 @@ type Event struct {
 	Peers          []Peer    `json:"peers,omitempty"`
 	// SubnetRoutes widens routing only to peer-advertised CIDRs.
 	SubnetRoutes []string `json:"subnetRoutes,omitempty"`
+	AcceptDNS    *bool    `json:"acceptDNS,omitempty"`
+	DNSDomains   []string `json:"dnsDomains,omitempty"`
 	ControlURL   string   `json:"controlURL,omitempty"`
 }
 

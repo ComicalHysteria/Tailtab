@@ -81,7 +81,10 @@ type Status struct {
 	Accounts []Account
 	Peers    []Peer
 	// SubnetRoutes contains sorted, approved peer routes used by both guards.
-	SubnetRoutes []string
+	SubnetRoutes    []string
+	AcceptDNS       bool
+	DNSDomains      []string
+	OverrideExitDNS bool
 	// ControlURL comes from the active account's pinned preferences.
 	ControlURL string
 }
@@ -101,6 +104,9 @@ func (s Status) equal(o Status) bool {
 		slices.Equal(s.Accounts, o.Accounts) &&
 		slices.Equal(s.Peers, o.Peers) &&
 		slices.Equal(s.SubnetRoutes, o.SubnetRoutes) &&
+		s.AcceptDNS == o.AcceptDNS &&
+		slices.Equal(s.DNSDomains, o.DNSDomains) &&
+		s.OverrideExitDNS == o.OverrideExitDNS &&
 		s.ControlURL == o.ControlURL
 }
 
@@ -131,8 +137,10 @@ type Node struct {
 	hostname string
 	dir      string
 	// controlURL is pinned per browser profile to prevent account repointing.
-	controlURL string
-	notes      []string
+	controlURL    string
+	dnsDisabled   bool
+	dnsGeneration uint64
+	notes         []string
 	// exitRestored limits restoration to once per account and process.
 	exitRestored map[string]bool
 	started      bool
@@ -148,8 +156,9 @@ func New(onChange func(Status)) *Node {
 }
 
 const (
-	controlURLFile = "control-url"
-	exitNodeFile   = "exit-node"
+	controlURLFile  = "control-url"
+	exitNodeFile    = "exit-node"
+	dnsDisabledFile = "dns-disabled"
 )
 
 var accountIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
@@ -319,6 +328,7 @@ func (n *Node) Start(profileID, browser, controlURL string) error {
 	n.hostname = ts.Hostname
 	n.dir = dir
 	n.controlURL = effective
+	n.dnsDisabled = readStateFile(dir, dnsDisabledFile) == "true"
 	if note != "" {
 		n.notes = append(n.notes, note)
 	}
@@ -345,11 +355,14 @@ func (n *Node) Start(profileID, browser, controlURL string) error {
 	n.newProfile = lc.SwitchToEmptyProfile
 	n.mu.Unlock()
 
-	// Enable subnet routes before the netmap arrives and surface failure to the UI.
-	if err := n.acceptRoutes(context.Background()); err != nil {
-		log.Printf("accepting subnet routes: %v", err)
+	// Restore the profile's DNS choice along with subnet routing.
+	prefsCtx, cancelPrefs := context.WithTimeout(context.Background(), 10*time.Second)
+	prefsErr := n.reapplyPrefs(prefsCtx)
+	cancelPrefs()
+	if err := prefsErr; err != nil {
+		log.Printf("restoring routing preferences: %v", err)
 		n.mu.Lock()
-		n.notes = append(n.notes, "Subnet routes are off: "+err.Error())
+		n.notes = append(n.notes, "Routing preferences could not be restored: "+err.Error())
 		n.mu.Unlock()
 	}
 
@@ -363,6 +376,7 @@ func (n *Node) Start(profileID, browser, controlURL string) error {
 		return fmt.Errorf("watching the IPN bus: %w", err)
 	}
 	go n.watch(ctx, w)
+	go n.watchDNS(ctx)
 	return nil
 }
 
@@ -425,6 +439,10 @@ func (n *Node) apply(ctx context.Context, notify ipn.Notify) {
 		if notify.Prefs != nil && notify.Prefs.Valid() {
 			st.ExitNode = string(notify.Prefs.ExitNodeID())
 			st.ControlURL = notify.Prefs.ControlURL()
+			st.AcceptDNS = notify.Prefs.CorpDNS()
+			if !st.AcceptDNS {
+				st.DNSDomains, st.OverrideExitDNS = nil, false
+			}
 		}
 		if notify.Health != nil {
 			st.Warnings, n.loginWarning = healthWarnings(notify.Health)
@@ -450,6 +468,9 @@ func (n *Node) apply(ctx context.Context, notify ipn.Notify) {
 		if n.refresh(ctx) {
 			changed = true
 		}
+	}
+	if notify.State != nil || notify.SelfChange != nil || notify.Prefs != nil || notify.NetMap != nil {
+		n.refreshDNS(ctx)
 	}
 
 	// Checked after the refresh: a new profile's prefs arrive before its state,
@@ -867,6 +888,8 @@ func (n *Node) clearAccountState(st *Status) {
 	st.ExitNodeActive = false
 	st.Warnings = nil
 	st.SubnetRoutes = nil
+	st.DNSDomains, st.OverrideExitDNS = nil, false
+	n.dnsGeneration++
 	st.ControlURL = ""
 }
 
@@ -1001,34 +1024,23 @@ func (n *Node) requestLogin(ctx context.Context) error {
 	return nil
 }
 
-func (n *Node) acceptRoutes(ctx context.Context) error {
-	n.mu.Lock()
-	edit := n.editPrefs
-	n.mu.Unlock()
-	if edit == nil {
-		return nil
-	}
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	_, err := edit(ctx, &ipn.MaskedPrefs{Prefs: ipn.Prefs{RouteAll: true}, RouteAllSet: true})
-	return err
-}
-
 // reapplyPrefs restores values reset by logout or account switching.
 func (n *Node) reapplyPrefs(ctx context.Context) error {
 	n.mu.Lock()
 	edit := n.editPrefs
 	hostname := n.hostname
 	controlURL := n.controlURL
+	acceptDNS := !n.dnsDisabled
 	n.mu.Unlock()
 	if edit == nil || hostname == "" {
 		return nil
 	}
 	mp := &ipn.MaskedPrefs{
-		Prefs:          ipn.Prefs{Hostname: hostname, WantRunning: true, RouteAll: true},
+		Prefs:          ipn.Prefs{Hostname: hostname, WantRunning: true, RouteAll: true, CorpDNS: acceptDNS},
 		HostnameSet:    true,
 		WantRunningSet: true,
 		RouteAllSet:    true,
+		CorpDNSSet:     true,
 	}
 	if controlURL != "" {
 		mp.Prefs.ControlURL = controlURL

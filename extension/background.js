@@ -70,7 +70,6 @@ if (USE_ON_REQUEST) {
   api.proxy.onRequest.addListener(
     (info) => {
       const port = status.proxyPort;
-      if (!port) return { type: "direct" };
       let host = "";
       try {
         host = new URL(info.url).hostname;
@@ -79,8 +78,13 @@ if (USE_ON_REQUEST) {
       }
       const proxied = exitMode()
         ? tailtabExitModeProxies(host, status.subnetRoutes)
-        : tailtabIsTailnetHost(host, status.tailnet, status.subnetRoutes);
+        : tailtabIsTailnetHost(host, status.tailnet, status.subnetRoutes, status.dnsDomains);
       if (!proxied) return { type: "direct" };
+      if (!port) {
+        return status.dnsDomains?.length && !userStopped
+          ? { type: "socks", host: PARKED_HOST, port: PARKED_PORT, proxyDNS: true }
+          : { type: "direct" };
+      }
       // proxyDNS resolves MagicDNS inside the node. Without a token, fail at the
       // proxy rather than leaking the tailnet name to public DNS.
       const via = { type: "socks", host: "127.0.0.1", port: port, proxyDNS: true };
@@ -181,7 +185,7 @@ async function applyProxy() {
   // Report PAC build failures rather than claiming traffic is routed.
   let pac;
   try {
-    pac = tailtabBuildPac(port, status.tailnet, exitMode(), status.subnetRoutes);
+    pac = tailtabBuildPac(port, status.tailnet, exitMode(), status.subnetRoutes, undefined, status.dnsDomains);
   } catch (e) {
     proxyProblem = "tailtab could not build a proxy script, so tailnet traffic is not routed: " + e.message;
     pushToPopups();
@@ -234,7 +238,7 @@ async function parkProxy() {
   if (control === "controlled_by_policy" || control === "controlled_by_other_extensions") return;
   let pac;
   try {
-    pac = tailtabBuildPac(PARKED_PORT, status.tailnet, exitMode(), status.subnetRoutes, PARKED_HOST);
+    pac = tailtabBuildPac(PARKED_PORT, status.tailnet, exitMode(), status.subnetRoutes, PARKED_HOST, status.dnsDomains);
   } catch (e) {
     await clearProxy();
     return;
@@ -275,6 +279,7 @@ async function dropStaleProxy() {
       status = Object.assign({}, status, {
         tailnet: typeof st.tailnet === "string" ? st.tailnet : "",
         subnetRoutes: Array.isArray(st.subnetRoutes) ? st.subnetRoutes : [],
+        dnsDomains: Array.isArray(st.dnsDomains) ? st.dnsDomains : [],
         exitNode: typeof st.exitNode === "string" ? st.exitNode : "",
       });
     }
@@ -314,6 +319,7 @@ function connect() {
       error: why,
       proxyPort: 0,
       tailnet: status.tailnet,
+      dnsDomains: status.dnsDomains,
       warnings: [],
       // Retain the selection for fail-closed exit routing after reconnection.
       exitNodes: status.exitNodes,
@@ -402,6 +408,8 @@ function onHostMessage(msg) {
     accounts: Array.isArray(msg.accounts) ? msg.accounts : [],
     peers: Array.isArray(msg.peers) ? msg.peers : [],
     subnetRoutes: Array.isArray(msg.subnetRoutes) ? msg.subnetRoutes : [],
+    dnsDomains: Array.isArray(msg.dnsDomains) ? msg.dnsDomains : [],
+    acceptDNS: typeof msg.acceptDNS === "boolean" ? msg.acceptDNS : undefined,
     controlURL: msg.controlURL || "",
   });
 }
@@ -430,6 +438,7 @@ function setStatus(next) {
       next.proxyPort !== previous.proxyPort ||
       next.tailnet !== previous.tailnet ||
       next.exitNode !== previous.exitNode ||
+      !sameList(next.dnsDomains, previous.dnsDomains) ||
       !sameList(next.subnetRoutes, previous.subnetRoutes)
     ) {
       applyProxy();
@@ -471,6 +480,9 @@ api.runtime.onConnect.addListener((port) => {
         break;
       case "exitnode":
         send("exitnode", { id: typeof msg.id === "string" ? msg.id : "" });
+        break;
+      case "acceptdns":
+        if (typeof msg.acceptDNS === "boolean") send("acceptdns", { acceptDNS: msg.acceptDNS });
         break;
       case "switch":
         send("switch", { id: typeof msg.id === "string" ? msg.id : "" });
@@ -537,7 +549,9 @@ function pushToPopups() {
 // parked without leaking custom names or disabling exit mode.
 function saveRulesSnapshot(st) {
   try {
-    api.storage.local.set({ rules: { tailnet: st.tailnet || "", subnetRoutes: Array.isArray(st.subnetRoutes) ? st.subnetRoutes : [], exitNode: st.exitNode || "" } });
+    const rules = { tailnet: st.tailnet || "", subnetRoutes: Array.isArray(st.subnetRoutes) ? st.subnetRoutes : [], exitNode: st.exitNode || "" };
+    if (st.dnsDomains && st.dnsDomains.length) rules.dnsDomains = st.dnsDomains;
+    api.storage.local.set({ rules });
   } catch (e) {
   }
 }

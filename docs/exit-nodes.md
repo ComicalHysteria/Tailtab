@@ -13,7 +13,11 @@ Selection is stored by the exit node's stable node ID, remembered by Tailtab in 
 
 ## DNS
 
-Names resolve through the exit node only when that node can proxy DNS, which current Tailscale exit nodes do. Against one that cannot, the traffic still leaves through the exit node but the name is looked up by this machine's own resolver, so the sites you visit are visible to your local DNS.
+The **Use Tailscale DNS** switch in the Tailtab popup controls the embedded node's `accept-dns` preference for the current browser profile. Tailtab discovers restricted DNS domains from your tailnet and asks Tailscale's resolver to look them up. It also respects global DNS servers configured for use with exit nodes.
+
+To use a restricted nameserver with an exit node, enable **Use with exit node** on that nameserver in the Tailscale admin console. Connections to approved subnets use their subnet routers. Public traffic continues to use the exit node. Failed restricted lookups stay inside the proxy.
+
+For other names, Tailtab uses the exit node's resolver when it supports DNS proxying. If the exit node cannot proxy DNS, Tailtab uses the machine's resolver and still sends the connection through the exit node.
 
 To check yours: with an exit node selected, `https://ifconfig.me` should show the exit node's public address, and a DNS-leak page such as `https://www.dnsleaktest.com` shows which resolver actually answered.
 
