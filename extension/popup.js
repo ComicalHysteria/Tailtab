@@ -496,6 +496,10 @@ function render(msg) {
   el("logout").hidden = !msg.connected || (!running && state !== "Stopped");
 
   renderExitNodes(msg, st, running);
+  const acceptDNS = el("acceptdns");
+  el("dnsrow").hidden = typeof st.acceptDNS !== "boolean";
+  acceptDNS.checked = st.acceptDNS === true;
+  acceptDNS.disabled = !msg.connected || !!switchingTo;
   renderMachines(st, running);
 
   const warning = el("warning");
@@ -534,6 +538,10 @@ if (document.addEventListener) {
   });
 }
 
+el("acceptdns").addEventListener("change", (event) => {
+  event.target.disabled = true;
+  port.postMessage({ cmd: "acceptdns", acceptDNS: event.target.checked });
+});
 el("toggle").addEventListener("click", () => {
   const st = (latest && latest.status) || {};
   if (st.state === "Running") {

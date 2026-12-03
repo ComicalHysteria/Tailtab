@@ -108,7 +108,7 @@ function tailtabInRoutes(h, routes) {
 
 // PAC stringifies this function, so keep it self-contained. Its parsing must
 // match allowTailnetHost, as enforced by testdata/tailnet-hosts.json.
-function tailtabIsTailnetHost(host, tailnetDomain, routes) {
+function tailtabIsTailnetHost(host, tailnetDomain, routes, dnsDomains) {
   if (!host) return false;
   var h = String(host).toLowerCase();
   if (h.charAt(h.length - 1) === ".") h = h.slice(0, -1);
@@ -147,6 +147,13 @@ function tailtabIsTailnetHost(host, tailnetDomain, routes) {
   if (h.indexOf(".") === -1) return true;
 
   if (h.length > 7 && h.slice(-7) === ".ts.net") return true;
+  if (Array.isArray(dnsDomains)) {
+    for (var di = 0; di < dnsDomains.length; di++) {
+      var domain = dnsDomains[di];
+      if (typeof domain === "string" && domain.indexOf(".") > 0 &&
+          (h === domain || h.slice(-(domain.length + 1)) === "." + domain)) return true;
+    }
+  }
   if (tailnetDomain) {
     var d = String(tailnetDomain).replace(/^\.+|\.+$/g, "");
     // Treat the coordination-server suffix as untrusted. Match
@@ -226,7 +233,7 @@ function tailtabExitModeProxies(host, routes) {
 // Chromium cannot authenticate SOCKS5, so PAC uses HTTP PROXY and supplies its
 // credential through onAuthRequired. CONNECT preserves unresolved MagicDNS names.
 // Never add a DIRECT fallback: failed proxy authentication must fail closed.
-function tailtabBuildPac(port, tailnetDomain, exitMode, routes, proxyHost) {
+function tailtabBuildPac(port, tailnetDomain, exitMode, routes, proxyHost, dnsDomains) {
   var target = JSON.stringify("PROXY " + (proxyHost || "127.0.0.1") + ":" + port);
   // Admit only inert CIDR strings into generated PAC source.
   var clean = [];
@@ -235,6 +242,9 @@ function tailtabBuildPac(port, tailnetDomain, exitMode, routes, proxyHost) {
     if (/^[0-9a-fA-F:.]+\/\d{1,3}$/.test(String(list[i]))) clean.push(String(list[i]).toLowerCase());
   }
   var routesJSON = JSON.stringify(clean);
+  var domains = Array.isArray(dnsDomains)
+    ? dnsDomains.filter(function (d) { return typeof d === "string" && /^[a-z0-9.-]+$/.test(d); })
+    : [];
   var pac;
   if (exitMode) {
     // Browser and host must derive exit mode from the same selected-node field.
@@ -256,7 +266,7 @@ function tailtabBuildPac(port, tailnetDomain, exitMode, routes, proxyHost) {
       "function FindProxyForURL(url, host) {\n" +
       "  return tailtabIsTailnetHost(host, " +
       JSON.stringify(tailnetDomain || "") +
-      ", TAILTAB_ROUTES) ? " +
+      ", TAILTAB_ROUTES, " + JSON.stringify(domains) + ") ? " +
       target +
       " : \"DIRECT\";\n}\n";
   }
